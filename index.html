@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Mobile HTML Diff Editor</title>
+<style>
+  :root {
+    --bg: #1e1e1e;
+    --panel: #252526;
+    --border: #3c3c3c;
+    --text: #d4d4d4;
+    --muted: #858585;
+    --accent: #0e639c;
+    --danger: #a1260d;
+    --success: #2ea043;
+    --hl-bg: rgba(255, 200, 0, 0.25);
+    --hl-border: #ffc800;
+    --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+
+  /* トップバー（全ボタン表示） */
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    padding: 6px; background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .toolbar button, .toolbar label.btn {
+    background: #333; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 9px; font-size: 12px;
+    white-space: nowrap; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex: 1 1 auto;
+  }
+  .toolbar button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .toolbar button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .toolbar button:disabled { opacity: 0.4; }
+
+  /* 折りたたみツールパネル */
+  .tool-panel {
+    display: none; background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 10px; flex-shrink: 0;
+    max-height: 55vh; overflow-y: auto;
+  }
+  .tool-panel.open { display: block; }
+
+  .row { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
+  .row:last-child { margin-bottom: 0; }
+  .col { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  label.small { font-size: 11px; color: var(--muted); }
+
+  input[type="text"], textarea.panel-input {
+    width: 100%; background: #181818; color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px; font-size: 13px; font-family: var(--font-mono);
+  }
+  textarea.panel-input { min-height: 80px; resize: vertical; white-space: pre; }
+
+  .btn-sm {
+    background: #3a3a3a; color: #fff; border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 10px; font-size: 12px; white-space: nowrap; cursor: pointer;
+  }
+  .btn-sm.primary { background: var(--accent); border-color: var(--accent); }
+  .btn-sm.success { background: var(--success); border-color: var(--success); }
+
+  .status-badge {
+    font-size: 12px; padding: 6px 8px; border-radius: 6px;
+    background: #181818; border: 1px solid var(--border); margin-bottom: 8px;
+  }
+  .status-badge.ok { border-color: var(--hl-border); color: #ffd966; }
+  .status-badge.err { border-color: var(--danger); color: #ff8a80; }
+
+  /* エディタ本体 */
+  .editor-wrap {
+    flex: 1; display: flex; position: relative; overflow: hidden;
+  }
+  .gutter {
+    width: 46px; background: #1a1a1a; color: var(--muted);
+    border-right: 1px solid var(--border);
+    padding: 10px 6px 10px 0; text-align: right;
+    font-family: var(--font-mono); font-size: 13px; line-height: 20px;
+    white-space: pre;
+    overflow: hidden; user-select: none; flex-shrink: 0;
+  }
+  .code-container {
+    flex: 1; position: relative; overflow: hidden;
+  }
+  .backdrop, #editor {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    margin: 0; padding: 10px; border: none; outline: none;
+    font-family: var(--font-mono); font-size: 13px; line-height: 20px;
+    tab-size: 2; white-space: pre; overflow: auto;
+    letter-spacing: 0; word-spacing: 0;
+  }
+  .backdrop {
+    color: transparent; pointer-events: none; z-index: 1;
+    background: transparent;
+  }
+  #editor {
+    background: transparent; color: var(--text); caret-color: #fff;
+    z-index: 2; resize: none;
+  }
+  .hl-line {
+    background: var(--hl-bg);
+    box-shadow: inset 3px 0 0 var(--hl-border);
+    display: inline-block; min-width: 100%;
+  }
+
+  /* フッター情報（ファイル名をここに配置） */
+  .statusbar {
+    background: #007acc; color: #fff; font-size: 11px;
+    padding: 4px 8px; display: flex; align-items: center; gap: 8px;
+    flex-shrink: 0;
+  }
+  .filename-input {
+    background: rgba(0, 0, 0, 0.2); color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 4px; padding: 2px 6px; font-size: 11px;
+    width: 130px; min-width: 80px; flex-shrink: 1;
+  }
+  .filename-input::placeholder { color: rgba(255, 255, 255, 0.6); }
+  #statMsg {
+    margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+</style>
+</head>
+<body>
+
+<!-- トップツールバー -->
+<div class="toolbar">
+  <button id="btnNew">新規</button>
+  <label class="btn">
+    開く<input type="file" id="fileInput" accept=".html,.htm,.txt,.css,.js" hidden>
+  </label>
+  <button id="btnSave" class="primary">保存</button>
+  <button id="btnUndo" disabled>戻す</button>
+  <button id="btnToggleSearch">検索/置換</button>
+  <button id="btnToggleDiff">範囲差し替え</button>
+</div>
+
+<!-- パネル1: 検索・置換 -->
+<div id="panelSearch" class="tool-panel">
+  <div class="row">
+    <input type="text" id="searchQuery" placeholder="検索する文字列...">
+    <button class="btn-sm" id="btnFindNext">次を検索</button>
+  </div>
+  <div class="row">
+    <input type="text" id="replaceQuery" placeholder="置換後の文字列...">
+    <button class="btn-sm primary" id="btnReplaceAll">すべて置換</button>
+  </div>
+  <div id="searchStatus" style="font-size:12px; color:var(--muted);"></div>
+</div>
+
+<!-- パネル2: 範囲指定＆差し替え -->
+<div id="panelDiff" class="tool-panel">
+  <div class="row">
+    <div class="col">
+      <label class="small">開始行（この行から差し替え）</label>
+      <div class="row" style="margin:0;">
+        <input type="text" id="diffStart" placeholder="開始行をコピペ">
+        <button class="btn-sm" onclick="pasteTo('diffStart')">貼付</button>
+      </div>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col">
+      <label class="small">直後の行（この行は残し、1行前までを差し替え）</label>
+      <div class="row" style="margin:0;">
+        <input type="text" id="diffAfter" placeholder="直後の行をコピペ（空欄なら末尾まで）">
+        <button class="btn-sm" onclick="pasteTo('diffAfter')">貼付</button>
+      </div>
+    </div>
+  </div>
+  <div id="diffStatus" class="status-badge">開始行を入力すると該当範囲をハイライトします</div>
+  <div class="row">
+    <div class="col">
+      <div class="row" style="justify-content:space-between; margin:0;">
+        <label class="small">差し替える新しいコード</label>
+        <button class="btn-sm" style="padding:3px 8px;" onclick="pasteTo('diffNewCode')">クリップボードから貼付</button>
+      </div>
+      <textarea id="diffNewCode" class="panel-input" placeholder="ここに新しいコードを貼り付け..."></textarea>
+    </div>
+  </div>
+  <div class="row" style="justify-content:space-between;">
+    <button class="btn-sm" id="btnNextMatch">別の開始候補</button>
+    <div style="display:flex; gap:6px;">
+      <button class="btn-sm" id="btnClearDiff">クリア</button>
+      <button class="btn-sm success" id="btnApplyDiff" disabled>この範囲を差し替え</button>
+    </div>
+  </div>
+</div>
+
+<!-- エディタ本体 -->
+<div class="editor-wrap">
+  <div id="gutter" class="gutter">1</div>
+  <div class="code-container">
+    <div id="backdrop" class="backdrop"></div>
+    <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
+  </div>
+</div>
+
+<!-- ステータスバー（下部にファイル名） -->
+<div class="statusbar">
+  <span id="statLines" style="white-space:nowrap;">1 行</span>
+  <input type="text" id="fileName" class="filename-input" value="index.html" placeholder="ファイル名">
+  <span id="statMsg">準備完了</span>
+</div>
+
+<script>
+const editor = document.getElementById('editor');
+const gutter = document.getElementById('gutter');
+const backdrop = document.getElementById('backdrop');
+const fileNameInput = document.getElementById('fileName');
+const statLines = document.getElementById('statLines');
+const statMsg = document.getElementById('statMsg');
+
+const panelSearch = document.getElementById('panelSearch');
+const panelDiff = document.getElementById('panelDiff');
+const btnToggleSearch = document.getElementById('btnToggleSearch');
+const btnToggleDiff = document.getElementById('btnToggleDiff');
+const btnUndo = document.getElementById('btnUndo');
+
+const diffStartInput = document.getElementById('diffStart');
+const diffAfterInput = document.getElementById('diffAfter');
+const diffNewCode = document.getElementById('diffNewCode');
+const diffStatus = document.getElementById('diffStatus');
+const btnApplyDiff = document.getElementById('btnApplyDiff');
+
+let undoStack = [];
+let highlightRange = null;
+let startMatchOccurrence = 0;
+
+const DEFAULT_TEMPLATE = `<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>New App</title>
+</head>
+<body>
+  <h1>Hello World</h1>
+</body>
+</html>`;
+
+editor.value = DEFAULT_TEMPLATE;
+updateView();
+
+function showMsg(msg) {
+  statMsg.textContent = msg;
+}
+
+function pushUndo() {
+  undoStack.push(editor.value);
+  if (undoStack.length > 30) undoStack.shift();
+  btnUndo.disabled = false;
+}
+
+function escapeHtml(str) {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function updateView() {
+  const lines = editor.value.split('\n');
+  statLines.textContent = `${lines.length} 行`;
+
+  let nums = '';
+  for (let i = 1; i <= lines.length; i++) {
+    nums += i + '\n';
+  }
+  gutter.textContent = nums;
+
+  let html = '';
+  for (let i = 0; i < lines.length; i++) {
+    const safeLine = escapeHtml(lines[i]) || ' ';
+    if (highlightRange && i >= highlightRange.start && i <= highlightRange.end) {
+      html += `<span class="hl-line">${safeLine}</span>\n`;
+    } else {
+      html += safeLine + '\n';
+    }
+  }
+  backdrop.innerHTML = html;
+  syncScroll();
+}
+
+function syncScroll() {
+  gutter.scrollTop = editor.scrollTop;
+  backdrop.scrollTop = editor.scrollTop;
+  backdrop.scrollLeft = editor.scrollLeft;
+}
+
+editor.addEventListener('input', () => {
+  updateDiffHighlight();
+  updateView();
+});
+editor.addEventListener('scroll', syncScroll);
+
+document.getElementById('btnNew').addEventListener('click', () => {
+  if (!confirm('現在の内容をクリアして新規作成しますか？')) return;
+  pushUndo();
+  editor.value = DEFAULT_TEMPLATE;
+  fileNameInput.value = 'index.html';
+  highlightRange = null;
+  updateView();
+  showMsg('新規作成しました');
+});
+
+document.getElementById('fileInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    pushUndo();
+    editor.value = ev.target.result.replace(/\r\n/g, '\n');
+    fileNameInput.value = file.name;
+    highlightRange = null;
+    updateView();
+    showMsg(`読込: ${file.name}`);
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+});
+
+// 前回の保存先ハンドルをIndexedDBで読み書き
+function openHandleDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('MobileEditorDB', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('handles');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveLastHandle(handle) {
+  try {
+    const db = await openHandleDB();
+    const tx = db.transaction('handles', 'readwrite');
+    tx.objectStore('handles').put(handle, 'lastSave');
+  } catch (e) {}
+}
+
+async function loadLastHandle() {
+  try {
+    const db = await openHandleDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('handles', 'readonly');
+      const req = tx.objectStore('handles').get('lastSave');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+document.getElementById('btnSave').addEventListener('click', async () => {
+  let name = fileNameInput.value.trim() || 'index.html';
+  if (!name.includes('.')) name += '.html';
+
+  // 保存先を参照できるブラウザ（File System Access API対応環境）
+  if (window.showSaveFilePicker) {
+    try {
+      const lastHandle = await loadLastHandle();
+      const opts = {
+        id: 'mobileHtmlEditorSave',
+        suggestedName: name,
+        types: [{
+          description: 'HTML / Code',
+          accept: { 'text/html': ['.html', '.htm'], 'text/plain': ['.js', '.css', '.txt'] }
+        }]
+      };
+      if (lastHandle) opts.startIn = lastHandle;
+
+      const handle = await window.showSaveFilePicker(opts);
+      const writable = await handle.createWritable();
+      await writable.write(editor.value);
+      await writable.close();
+
+      fileNameInput.value = handle.name;
+      await saveLastHandle(handle);
+      showMsg(`保存: ${handle.name}`);
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        showMsg('保存をキャンセルしました');
+        return;
+      }
+      // APIエラー時は下の通常ダウンロードへフォールバック
+    }
+  }
+
+  // 非対応ブラウザ向けフォールバック（通常のダウンロード保存）
+  const blob = new Blob([editor.value], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+  showMsg(`DL保存: ${name}`);
+});
+
+
+btnUndo.addEventListener('click', () => {
+  if (undoStack.length === 0) return;
+  editor.value = undoStack.pop();
+  btnUndo.disabled = undoStack.length === 0;
+  updateDiffHighlight();
+  updateView();
+  showMsg('元に戻しました');
+});
+
+btnToggleSearch.addEventListener('click', () => {
+  panelDiff.classList.remove('open');
+  btnToggleDiff.classList.remove('active');
+  panelSearch.classList.toggle('open');
+  btnToggleSearch.classList.toggle('active');
+});
+
+btnToggleDiff.addEventListener('click', () => {
+  panelSearch.classList.remove('open');
+  btnToggleSearch.classList.remove('active');
+  panelDiff.classList.toggle('open');
+  btnToggleDiff.classList.toggle('active');
+  updateDiffHighlight();
+  updateView();
+});
+
+let lastSearchIdx = 0;
+document.getElementById('btnFindNext').addEventListener('click', () => {
+  const q = document.getElementById('searchQuery').value;
+  const status = document.getElementById('searchStatus');
+  if (!q) return;
+  const text = editor.value;
+  let idx = text.indexOf(q, lastSearchIdx);
+  if (idx === -1) idx = text.indexOf(q, 0);
+  if (idx === -1) {
+    status.textContent = '見つかりませんでした';
+    return;
+  }
+  editor.focus();
+  editor.setSelectionRange(idx, idx + q.length);
+  const lineNum = text.slice(0, idx).split('\n').length;
+  editor.scrollTop = Math.max(0, (lineNum - 4) * 20);
+  syncScroll();
+  lastSearchIdx = idx + q.length;
+  status.textContent = `${lineNum} 行目で見つかりました`;
+});
+
+document.getElementById('btnReplaceAll').addEventListener('click', () => {
+  const q = document.getElementById('searchQuery').value;
+  const r = document.getElementById('replaceQuery').value;
+  const status = document.getElementById('searchStatus');
+  if (!q) return;
+  const parts = editor.value.split(q);
+  const count = parts.length - 1;
+  if (count === 0) {
+    status.textContent = '置換対象が見つかりません';
+    return;
+  }
+  pushUndo();
+  editor.value = parts.join(r);
+  updateView();
+  status.textContent = `${count} 件をすべて置換しました`;
+  showMsg(`${count}件置換`);
+});
+
+async function pasteTo(id) {
+  try {
+    const text = await navigator.clipboard.readText();
+    const el = document.getElementById(id);
+    el.value = text.replace(/\r\n/g, '\n');
+    if (id === 'diffStart' || id === 'diffAfter') {
+      startMatchOccurrence = 0;
+      updateDiffHighlight(true);
+      updateView();
+    }
+  } catch (e) {
+    alert('クリップボードの読み取りが許可されていません。入力欄を長押しして貼り付けてください。');
+  }
+}
+
+function updateDiffHighlight(scrollToHit = false) {
+  const startStr = diffStartInput.value.trim();
+  const afterStr = diffAfterInput.value.trim();
+  const lines = editor.value.split('\n');
+
+  if (!startStr) {
+    highlightRange = null;
+    diffStatus.className = 'status-badge';
+    diffStatus.textContent = '開始行を入力すると該当範囲をハイライトします';
+    btnApplyDiff.disabled = true;
+    return;
+  }
+
+  const startMatches = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === startStr) startMatches.push(i);
+  }
+
+  if (startMatches.length === 0) {
+    highlightRange = null;
+    diffStatus.className = 'status-badge err';
+    diffStatus.textContent = '開始行が見つかりません';
+    btnApplyDiff.disabled = true;
+    return;
+  }
+
+  const startIdx = startMatches[startMatchOccurrence % startMatches.length];
+  let endIdx = lines.length - 1;
+
+  if (afterStr) {
+    let foundAfter = -1;
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      if (lines[i].trim() === afterStr) {
+        foundAfter = i;
+        break;
+      }
+    }
+    if (foundAfter === -1) {
+      highlightRange = null;
+      diffStatus.className = 'status-badge err';
+      diffStatus.textContent = `開始行(${startIdx + 1}行目)の後ろに「直後の行」が見つかりません`;
+      btnApplyDiff.disabled = true;
+      return;
+    }
+    endIdx = foundAfter - 1;
+  }
+
+  highlightRange = { start: startIdx, end: endIdx };
+  const count = endIdx - startIdx + 1;
+  const candInfo = startMatches.length > 1 ? ` [候補 ${(startMatchOccurrence % startMatches.length) + 1}/${startMatches.length}]` : '';
+  diffStatus.className = 'status-badge ok';
+  diffStatus.textContent = `選択中: ${startIdx + 1}行目 〜 ${endIdx + 1}行目（計${count}行）${candInfo}`;
+  btnApplyDiff.disabled = false;
+
+  if (scrollToHit) {
+    editor.scrollTop = Math.max(0, (startIdx - 2) * 20);
+    syncScroll();
+  }
+}
+
+diffStartInput.addEventListener('input', () => {
+  startMatchOccurrence = 0;
+  updateDiffHighlight(true);
+  updateView();
+});
+
+diffAfterInput.addEventListener('input', () => {
+  updateDiffHighlight(true);
+  updateView();
+});
+
+document.getElementById('btnNextMatch').addEventListener('click', () => {
+  startMatchOccurrence++;
+  updateDiffHighlight(true);
+  updateView();
+});
+
+document.getElementById('btnClearDiff').addEventListener('click', () => {
+  diffStartInput.value = '';
+  diffAfterInput.value = '';
+  diffNewCode.value = '';
+  highlightRange = null;
+  updateDiffHighlight();
+  updateView();
+});
+
+btnApplyDiff.addEventListener('click', () => {
+  if (!highlightRange) return;
+  pushUndo();
+  const lines = editor.value.split('\n');
+  const newCode = diffNewCode.value.replace(/\r\n/g, '\n');
+  const newLines = newCode === '' ? [] : newCode.split('\n');
+
+  const removeCount = highlightRange.end - highlightRange.start + 1;
+  lines.splice(highlightRange.start, removeCount, ...newLines);
+  editor.value = lines.join('\n');
+
+  highlightRange = null;
+  diffStartInput.value = '';
+  diffAfterInput.value = '';
+  diffNewCode.value = '';
+  updateDiffHighlight();
+  updateView();
+  showMsg(`${removeCount}行→${newLines.length}行に差し替え`);
+});
+</script>
+</body>
+</html>
